@@ -1,0 +1,63 @@
+name: Build Unsigned IPA
+
+# 路线 A：CI 只编译不签名，产出未签名 IPA 供下载后用 Sideloadly / AltStore
+# 以个人 Apple ID 重签安装（免费账号 7 天有效期是 Apple 策略，与编译地点无关）。
+# Ad-hoc 签名一步把仓库里的 entitlements（App Group）嵌进二进制，
+# 重签工具据此保留键盘 / 直播扩展与主 App 的共享容器。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Build unsigned device build
+        run: |
+          xcodebuild \
+            -project JevJarvis.xcodeproj \
+            -scheme JevJarvis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      # 由内向外 ad-hoc 签名：先扩展后主 App。ad-hoc 签名不能直接装机，
+      # 唯一目的是让 entitlements 随 IPA 带走，重签时不丢 App Group。
+      - name: Embed entitlements via ad-hoc signing
+        run: |
+          APP=build/Build/Products/Release-iphoneos/JevJarvis.app
+          codesign --force --sign - --entitlements Keyboard/JevKeyboard.entitlements \
+            "$APP/PlugIns/JevKeyboard.appex"
+          codesign --force --sign - --entitlements Broadcast/JevLive.entitlements \
+            "$APP/PlugIns/JevLive.appex"
+          codesign --force --sign - --entitlements App/JevJarvis.entitlements "$APP"
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/JevJarvis.app Payload/
+          zip -qry JevJarvis-unsigned.ipa Payload
+          shasum -a 256 JevJarvis-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: jev-ios-unsigned-ipa
+          path: JevJarvis-unsigned.ipa
+          if-no-files-found: error
